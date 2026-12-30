@@ -248,10 +248,25 @@ including the `SCRNSAVE :` prefix:
 | 128-255 | Stack overflow, crash |
 
 Hardware tests so far agree: 29, 32 (stock) and 50 bytes all work, and 255
-crashes. The 127/128 boundary itself hasn't been tested on hardware yet.
-That would confirm the build was compiled with signed `char`. Long names
-are also clipped visually in the combobox, which has no horizontal scroll,
-well before 118 bytes.
+crashes. Control Panel's own `MAKEFILE` builds with
+`cl -c -AMw -G2 -Gs -Os -W3 ...` and no `-J`, so `char` really is signed in
+the shipped build. The exact 127/128 boundary still needs a hardware test.
+Long names are also clipped visually in the combobox, which has no
+horizontal scroll, well before 118 bytes.
+
+Two more quirks come from the helper functions in Control Panel's
+`UTIL.C`:
+
+- **`lstrpos` returns -1 when the character isn't found.** So for any
+  description *without* a second colon (ours, and every stock saver's),
+  `if (nPos) pSaverName[nPos] = 0;` writes a zero byte to
+  `pSaverName[-1]`. That's one byte below `SaverDirSearch`'s `szMessage`
+  buffer on the stack. It's harmless in practice, since every saver
+  triggers it, but it is an out-of-bounds write.
+- **`lstrncmp` is case-sensitive, and stops at the end of either string.**
+  So a description that is only a *prefix* of `SCRNSAVE` (such as
+  `SCRN`) also passes the check, and the code then reads past the end of
+  the string. It's a curiosity, not something to rely on.
 
 ### `AddSaverName` / `FreeSavers` - the combobox entries
 
@@ -266,9 +281,141 @@ the item data. `FreeSavers` releases those copies. Consequences:
 - "(None)" sits at the top only because `(` sorts before letters. A
   description starting with `!`, `&` or `'` would sort above it.
 
-None of this code launches a saver. **Test** (`/s`), **Setup** (`/c`), the
-idle timer, and writing the selection back to `SYSTEM.INI` all live
-elsewhere.
+None of this code launches a saver. That's covered next.
+
+## How Windows 3.1 runs a screensaver
+
+This comes from USER (`WINLOOP.C`, `MSSYSCMD.C`, `INLOADW.C`), Control
+Panel (`CPOTHER.C`), and the shared framework Microsoft's own savers are
+built on (`scrnsave/common/SKELETON.C`, the 3.1 equivalent of
+`SCRNSAVE.LIB`).
+
+### Settings
+
+| Setting | Where | Read/written by |
+|---|---|---|
+| Which saver | `SYSTEM.INI` `[boot]` `SCRNSAVE.EXE=` | Control Panel writes the full uppercased path on **OK**. USER reads it each time it launches a saver. |
+| Timeout (seconds) | `WIN.INI` `[windows]` `ScreenSaveTimeOut=` | Read once by USER at startup (`LW_LoadTaskmanAndScreenSaver`), changed with `SPI_SETSCREENSAVETIMEOUT`. |
+| On/off | `WIN.INI` `[windows]` `ScreenSaveActive=` | Read at startup. When it's off, USER stores the timeout as a negative number. |
+| Per-saver options and password | `CONTROL.INI`, in the saver's own section | The saver itself. |
+
+If `SCRNSAVE.EXE=` is missing, the default USER uses is the string
+`scrnsave.exe` itself.
+
+### The idle timer (`WINLOOP.C`)
+
+```c
+if (!hwndSysModal && (iScreenSaveTimeOut > 0) && timeLastInputMessage)
+{
+    delta = (GetCurrentTime() - timeLastInputMessage);
+    if ((DWORD)((WORD)iScreenSaveTimeOut * 1000L) < delta)
+    {
+        if (hwndActive && !(enhanced-mode windowed DOS box is active))
+        {
+            PostMessage(hwndActive, WM_SYSCOMMAND, (WPARAM)SC_SCREENSAVE, 0L);
+            timeLastInputMessage = 0;
+        }
+    }
+}
+```
+
+USER doesn't start the saver directly. It **posts `SC_SCREENSAVE` to
+whichever window is active**, then disarms itself until the next input
+message resets `timeLastInputMessage`. It doesn't fire if a system-modal
+dialog is up, or if the active window is a windowed DOS box in 386
+enhanced mode.
+
+### The launch (`MSSYSCMD.C`, inside `DefWindowProc`)
+
+```c
+case SC_SCREENSAVE:
+    if (fMessageBox || fMenu || hwndSysModal)
+        break;
+    GetPrivateProfileString(szBoot, szScreenSave, szScreenSave,
+                            szBuff, sizeof(szBuff)-3, szSystemINI);
+    lstrcat(szBuff, " /s");
+    WinExec((LPSTR)szBuff, SW_SHOWNORMAL);
+```
+
+The actual launch happens in the active window's **default** handling of
+`SC_SCREENSAVE`. A window that passes it through to `DefWindowProc` starts
+the saver, and **that includes a screensaver's own window.** If the saver
+is running, gets some input that it ignores (such as a small mouse twitch),
+and stays idle for another timeout, USER posts `SC_SCREENSAVE` to the saver
+itself. Passing that on to `DefWindowProc` `WinExec`s a second copy.
+Microsoft's framework swallows it to prevent this (see below).
+
+### Control Panel's Test and Setup buttons (`CreateSaverExecString`)
+
+```c
+if (wParam == OTHER_TEST)
+    lstrcat(szTemp, " /s");   /* save (run the thing) */
+else if (wParam == OTHER_SETUP)
+    lstrcat(szTemp, " /c");   /* configure with CP as parent */
+```
+
+**Test** runs `<path> /s`, **Setup** runs `<path> /c`, and **OK** saves the
+bare path (USER adds `/s` later). IdleWild `.IW` modules get a launcher
+prefix from string resource `DESKTOP+17`. **Nothing in Windows 3.1 sends
+`/p` or `/a`.** There's no preview, and passwords are handled inside each
+saver.
+
+### Microsoft's saver framework (`SKELETON.C`)
+
+The conventions the stock savers follow:
+
+```c
+if (!(!lstrcmpi(szCmdLine,"/s") || !lstrcmpi(szCmdLine,"-s") ||
+      !lstrcmpi(szCmdLine,"s")))
+{
+    if (!(!lstrcmpi(szCmdLine,"/c") || ... "-c" ... "c"))
+        nRetVal = DoConfigureDialog(hInst, FALSE);  /* no parent */
+    else
+        nRetVal = DoConfigureDialog(hInst, TRUE);   /* parent = active window */
+    goto GetOut;
+}
+if (!AppInit(hInst, hPrev, sw, szCmdLine))   /* returns FALSE if hPrev != NULL */
+    ...
+```
+
+- **The whole command line is compared exactly** (any case). Only `/s`,
+  `-s` or `s` runs the saver. `/c`, `-c` or `c` opens Setup, owned by the
+  active window (Control Panel). **Anything else, including no arguments,
+  opens Setup with no owner.**
+- **A second instance won't run.** `AppInit` returns `FALSE` if `hPrev`
+  is set.
+- **The window** is a fullscreen `WS_EX_TOPMOST` `WS_POPUP` with a black
+  background brush and no cursor.
+- **`DefScreenSaverProc`** handles the standard behaviour:
+
+  ```c
+  case WM_SYSCOMMAND:
+      if ((wParam == SC_SCREENSAVE) || (wParam == SC_CLOSE))
+          return FALSE;
+  ```
+
+  It swallows `SC_SCREENSAVE`, which stops the re-launch problem described
+  above, and `SC_CLOSE`. It exits when the mouse moves more than
+  `THRESHOLD` (3) pixels in total from where it was first seen, on any
+  mouse button or key press, or when the window loses activation
+  (`WM_ACTIVATE`/`WM_ACTIVATEAPP` with `wParam == FALSE`). If a password is
+  set, it shows the password dialog first.
+
+### How this saver compares
+
+`src/win31ss.c` differs from the framework in a few ways:
+
+- **It doesn't handle `WM_SYSCOMMAND`,** so a re-fired `SC_SCREENSAVE`
+  reaches `DefWindowProc` and starts a second instance. The
+  `hPrevInstance` guard in `WinMain` then catches that second instance.
+  This is the likely root cause of the duplicate fullscreen instance seen
+  earlier. Swallowing `SC_SCREENSAVE` as the framework does is the proper
+  fix.
+- **With no arguments it runs fullscreen,** where the framework opens
+  Setup. Windows itself never launches a saver without arguments, so this
+  only matters if it's run by hand.
+- **It supports `/p` and `/a`,** which Windows 3.1 never sends (see the
+  [command-line contract](#command-line-contract)).
 
 ## Notes on Win16 / Windows 3.1 quirks
 
