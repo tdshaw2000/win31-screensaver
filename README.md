@@ -245,12 +245,23 @@ including the `SCRNSAVE :` prefix:
 |---|---|
 | 1-118   | Read in full |
 | 119-127 | Silently truncated to 119 |
-| 128-255 | Stack overflow, crash |
+| 128-255 | Stack overflow, crash (GPF or straight to DOS) |
 
-Hardware tests so far agree: 29, 32 (stock) and 50 bytes all work, and 255
-crashes. Control Panel's own `MAKEFILE` builds with
+Tests on Windows 3.1 agree: 29, 32 (stock), 50 and 127 bytes
+all list without crashing, while 128 and 255 crash. The cut at 119 comes
+from the source only, since the combobox clips the name before that point.
+Control Panel's own `MAKEFILE` builds with
 `cl -c -AMw -G2 -Gs -Os -W3 ...` and no `-J`, so `char` really is signed in
-the shipped build. The exact 127/128 boundary still needs a hardware test.
+the shipped build.
+
+The symptom varies because different file bytes land on the saved pointers
+and return addresses. 255 bytes dropped straight to DOS, but 128 gave
+"CONTROL caused a General Protection Fault in module KEYBOARD.DRV at
+000A:08A1". The likely reason (inferred from the source, not traced) is that
+`OemToAnsi` is exported by `KEYBOARD.DRV`, and `GetSaverName` calls it right
+after the overflow, writing through its `pSaverName` argument, which the
+overflow has just overwritten.
+
 Long names are also clipped visually in the combobox, which has no
 horizontal scroll, well before 118 bytes.
 
