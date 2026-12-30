@@ -96,7 +96,7 @@ container, then `docker rm` - then publishes the resulting binary with
 3. Copy `WIN31SS.SCR` into the Windows directory, `C:\WINDOWS`. Control
    Panel also searches `C:\WINDOWS\SYSTEM` (see `FindSavers` below), but
    the Windows directory is where the stock savers live. Don't put a copy
-   in both - the list doesn't de-duplicate, so it would appear twice.
+   in both - the list doesn't de-duplicate, so it appears twice.
 4. Open **Control Panel > Desktop**. It'll appear in the Screen Saver list as
    **The Tim Saver 3000** (the `SCRNSAVE :` prefix is a hidden marker Control
    Panel requires internally to list the file at all - see the note below -
@@ -144,8 +144,8 @@ if (OpenFile("IWLIB.DLL", &ofstruct, OF_EXIST) != -1) {
 ```
 
 - **The Windows directory and the System directory** are both searched for
-  `*.SCR`, in exactly the same way. Searching the System directory comes
-  from the source code and hasn't been tested on hardware yet.
+  `*.SCR`, in exactly the same way. Confirmed on real hardware: a copy in
+  `C:\WINDOWS\SYSTEM` is listed.
 - **IdleWild** (the Entertainment Pack's screensaver add-on) is
   special-cased. If `IWLIB.DLL` is anywhere on the path, its directory is
   searched with a second pattern (string resource `DESKTOP+16`, not shown)
@@ -262,7 +262,7 @@ the item data. `FreeSavers` releases those copies. Consequences:
 - The list is alphabetical by description, so directory order doesn't
   matter.
 - **There's no de-duplication.** The same saver in both the Windows and
-  System directories would be listed twice.
+  System directories is listed twice (confirmed on real hardware).
 - "(None)" sits at the top only because `(` sorts before letters. A
   description starting with `!`, `&` or `'` would sort above it.
 
