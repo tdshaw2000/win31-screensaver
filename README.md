@@ -22,7 +22,7 @@ Windows (and the Desktop control panel) invokes the `.SCR` with one of:
 |------------------|------------------------------------------------------------------|
 | (no args), `/s`  | Run fullscreen. Any mouse move (after the first) or key press exits. |
 | `/c`             | Show the configuration dialog.        |
-| `/p <hwnd>`      | Embed a live preview into the given child window handle - this is what the Desktop applet's preview box uses. |
+| `/p <hwnd>`      | Embed a live preview into the given child window handle. This is the Windows 95+ convention - Windows 3.1's Desktop applet has no preview box (confirmed on real hardware) and never sends `/p`, so this mode is unused on 3.1. |
 | `/a <hwnd>`      | Password-change entry point. Not supported; this is a no-op.    |
 
 `ParseCmdLine` in `src/win31ss.c` implements this, accepting both `/` and
@@ -101,8 +101,9 @@ container, then `docker rm` - then publishes the resulting binary with
    Panel requires internally to list the file at all - see the note below -
    but it isn't part of the displayed name). Use **Test** to run it
    fullscreen or **Setup** to open the config dialog.
-5. To check preview-mode rendering, just select it in the list - the
-   Desktop applet's preview box calls it with `/p <hwnd>` automatically.
+5. There's no preview step: Windows 3.1's Desktop applet has no preview
+   box, so selecting a saver in the list doesn't run it. **Test** is the
+   only way to see it drawn.
 
 Note: a `.SCR` won't run via File Manager's **File > Run** or double-click -
 Windows resolves unrecognized extensions through a `WIN.INI` file
